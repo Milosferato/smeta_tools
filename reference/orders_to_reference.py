@@ -3,20 +3,19 @@
 Скрипт: заполнение файла «Справочник» ценами и датами из файла «Заказы».
 
 Логика работы:
-1. Открывается окно настроек, где выбираем файл «Справочник», файл «Заказы»
-   и путь сохранения результата.
+1. Открывается окно настроек, где выбираем файл «Справочник», файл «Заказы»,
+   путь сохранения результата и принцип выбора цены.
 2. Читаем файл «Заказы» (заголовки в 3-м ряду).
 3. Для каждой строки определяем город по названию дома.
-4. Собираем словарь цен и дат:
-     (Номенклатура (оригинал) + Ед. изм.) -> {город: (цена, дата)}.
-   Если по одной номенклатуре и одному городу встречается несколько цен —
-   берём МАКСИМАЛЬНУЮ (и соответствующую ей дату).
+4. Собираем словарь цен и дат по выбранному принципу:
+   • Максимальная — берём наибольшую цену по (позиция + город).
+   • Минимальная — берём наименьшую цену.
+   • Последняя (по дате) — берём цену с самой свежей датой.
 5. Открываем файл «Справочник» (заголовки в 1-м ряду), ищем точное совпадение 
    наименования и единицы измерения.
-   ВАЖНО: если в ячейке уже есть цена, скрипт сравнивает её с новой
-   и записывает МАКСИМУМ. Дата обновляется только вместе с ценой.
-   То есть при повторном запуске старые цены никогда не уменьшатся,
-   а даты не «откатятся» назад.
+   • В режимах «Максимальная» и «Минимальная» цена и дата всегда перезаписываются.
+   • В режиме «Последняя» цена и дата перезаписываются только если дата в заказе
+     свежее даты, уже стоящей в справочнике.
 6. Сохраняем результат в выбранный файл.
 
 Перед первым запуском установите библиотеки (один раз):
@@ -28,6 +27,7 @@ tkinter (окна выбора) входит в стандартную уста�
 
 import sys
 import os
+from datetime import datetime
 
 # ============================================================
 # 0. ПРОВЕРКА БИБЛИОТЕК
@@ -112,7 +112,6 @@ CITY_COLUMNS = {
 }
 
 # Столбцы дат в файле «Справочник», которые нужно заполнить датами.
-# Ключ — город, значение — точное название столбца с датой.
 DATE_COLUMNS = {
     "Рязань": "Дата_Р",
     "Курск":  "Дата_К",
@@ -122,6 +121,13 @@ DATE_COLUMNS = {
 
 # Какие файлы показывать в окнах выбора.
 EXCEL_TYPES = [("Файлы Excel", "*.xlsx *.xlsm"), ("Все файлы", "*.*")]
+
+# Доступные режимы выбора цены.
+PRICE_MODES = {
+    "max":  "Максимальная",
+    "min":  "Минимальная",
+    "last": "Последняя (по дате)",
+}
 
 
 # ============================================================
@@ -207,13 +213,61 @@ def detect_city(house_name):
     return "Рязань", "по умолчанию"
 
 
+def parse_date(value):
+    """
+    Превращает значение в datetime для сравнения.
+    Возвращает None, если превратить не удалось.
+    """
+    if value is None:
+        return None
+    # pandas часто возвращает NaN как float
+    if isinstance(value, float) and pd.isna(value):
+        return None
+    # Если уже datetime — возвращаем как есть
+    if isinstance(value, datetime):
+        return value
+    # pandas Timestamp
+    if hasattr(value, "to_pydatetime"):
+        try:
+            return value.to_pydatetime()
+        except Exception:
+            pass
+    # Если строка — пробуем несколько форматов
+    if isinstance(value, str):
+        s = value.strip()
+        if not s:
+            return None
+        for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y", "%d.%m.%y"):
+            try:
+                return datetime.strptime(s, fmt)
+            except ValueError:
+                continue
+    return None
+
+
+def is_date_fresher(new_date, old_date):
+    """
+    Возвращает True, если new_date строго позже (свежее) old_date.
+    Если old_date пустое/невалидное — считаем new_date свежее.
+    Если new_date невалидное — считаем его не свежее.
+    """
+    new_dt = parse_date(new_date)
+    old_dt = parse_date(old_date)
+    if new_dt is None:
+        return False
+    if old_dt is None:
+        return True
+    return new_dt > old_dt
+
+
 # ============================================================
 # 3. ОСНОВНАЯ ЛОГИКА ОБРАБОТКИ
 # ============================================================
 
-def run_processing(nomen_file, orders_file, result_file):
+def run_processing(nomen_file, orders_file, result_file, price_mode):
     """
     Основная логика обработки файлов.
+    price_mode: 'max', 'min' или 'last'.
     Возвращает True при успехе, False при ошибке.
     """
     # --- Защита от случайной порчи исходников ---
@@ -232,6 +286,7 @@ def run_processing(nomen_file, orders_file, result_file):
     print("Справочник:", nomen_file)
     print("Заказы:    ", orders_file)
     print("Результат: ", result_file)
+    print("Режим:     ", PRICE_MODES.get(price_mode, price_mode))
     print("-" * 60)
 
     # --- Чтение файла «Заказы» ---
@@ -243,7 +298,6 @@ def run_processing(nomen_file, orders_file, result_file):
         messagebox.showerror("Ошибка чтения", text)
         return False
 
-    # Проверяем, что в файле есть все нужные столбцы
     required_cols = [ORD_COL_NOM, ORD_COL_OBJECT, ORD_COL_UNIT,
                      ORD_COL_PRICE, ORD_COL_DATE]
     missing_cols = [c for c in required_cols if c not in orders.columns]
@@ -271,11 +325,9 @@ def run_processing(nomen_file, orders_file, result_file):
           f"уникальных номенклатур: {orders_noms}")
     print("-" * 60)
 
-    # --- Сбор словаря цен и дат ---
-    # price_book[key][city] = цена
-    # date_book[key][city]  = дата (как есть из pandas)
-    price_book = {}
-    date_book = {}
+    # --- Сбор словаря цен и дат по выбранному принципу ---
+    price_book = {}  # key -> {city: цена}
+    date_book = {}   # key -> {city: дата}
 
     log_default_city = []
     log_duplicates = []
@@ -310,17 +362,43 @@ def run_processing(nomen_file, orders_file, result_file):
 
         if city in price_book[key]:
             old_price = price_book[key][city]
-            if price > old_price:
-                log_duplicates.append(
-                    f"{name} | {city}: было {old_price}, стало {price} (взяли большую)"
-                )
-                price_book[key][city] = price
-                # Дату тоже обновляем — она соответствует новой максимальной цене
-                date_book[key][city] = raw_date
-            else:
-                log_duplicates.append(
-                    f"{name} | {city}: дубль цены {price}, оставили {old_price}"
-                )
+            old_date  = date_book[key][city]
+
+            if price_mode == "max":
+                if price > old_price:
+                    log_duplicates.append(
+                        f"{name} | {city}: было {old_price}, стало {price} (взяли большую)"
+                    )
+                    price_book[key][city] = price
+                    date_book[key][city] = raw_date
+                else:
+                    log_duplicates.append(
+                        f"{name} | {city}: дубль цены {price}, оставили {old_price}"
+                    )
+            elif price_mode == "min":
+                if price < old_price:
+                    log_duplicates.append(
+                        f"{name} | {city}: было {old_price}, стало {price} (взяли меньшую)"
+                    )
+                    price_book[key][city] = price
+                    date_book[key][city] = raw_date
+                else:
+                    log_duplicates.append(
+                        f"{name} | {city}: дубль цены {price}, оставили {old_price}"
+                    )
+            elif price_mode == "last":
+                if is_date_fresher(raw_date, old_date):
+                    log_duplicates.append(
+                        f"{name} | {city}: старая дата {old_date}, новая {raw_date} "
+                        f"(взяли более свежую)"
+                    )
+                    price_book[key][city] = price
+                    date_book[key][city] = raw_date
+                else:
+                    log_duplicates.append(
+                        f"{name} | {city}: дата {raw_date} не свежее {old_date}, "
+                        f"оставили старую"
+                    )
         else:
             price_book[key][city] = price
             date_book[key][city] = raw_date
@@ -343,7 +421,6 @@ def run_processing(nomen_file, orders_file, result_file):
             title = str(cell.value).strip()
             header[title] = col_idx
 
-    # Проверяем наличие обязательных столбцов (города + даты)
     needed_cols = [NOM_COL_NAME, NOM_COL_UNIT] \
                   + list(CITY_COLUMNS.values()) \
                   + list(DATE_COLUMNS.values())
@@ -399,20 +476,32 @@ def run_processing(nomen_file, orders_file, result_file):
                     price_cell.number_format = "#,##0.00"
                     date_cell.value = new_date
                     filled_count[city] += 1
-                elif new_price > old_price:
-                    # Новая цена больше старой — обновляем и цену, и дату
-                    price_cell.value = new_price
-                    price_cell.number_format = "#,##0.00"
-                    date_cell.value = new_date
-                    updated_count[city] += 1
                 else:
-                    # Новая цена меньше или равна — НЕ трогаем ни цену, ни дату
-                    skipped_count[city] += 1
-                    if new_price < old_price:
-                        log_downgrade.append(
-                            f"{name} | {city}: в справочнике {old_price}, "
-                            f"в заказах {new_price} — оставили старую цену и дату"
-                        )
+                    # В режимах max/min всегда перезаписываем
+                    # (правило «цены не могут уменьшаться» убрано).
+                    # В режиме last — только если дата свежее.
+                    should_update = False
+                    if price_mode in ("max", "min"):
+                        should_update = True
+                    elif price_mode == "last":
+                        old_date_in_cell = date_cell.value
+                        if is_date_fresher(new_date, old_date_in_cell):
+                            should_update = True
+                        else:
+                            skipped_count[city] += 1
+
+                    if should_update:
+                        price_cell.value = new_price
+                        price_cell.number_format = "#,##0.00"
+                        date_cell.value = new_date
+                        updated_count[city] += 1
+                    else:
+                        # Режим last: дата в справочнике свежее — не трогаем
+                        if new_price < old_price:
+                            log_downgrade.append(
+                                f"{name} | {city}: в справочнике {old_price}, "
+                                f"в заказах {new_price} — оставили старую цену и дату"
+                            )
         else:
             not_found.append(name)
 
@@ -436,8 +525,8 @@ def run_processing(nomen_file, orders_file, result_file):
     for city in CITY_COLUMNS:
         print(f"  {city}:")
         print(f"    заполнено с нуля: {filled_count[city]}")
-        print(f"    обновлено (цена выросла): {updated_count[city]}")
-        print(f"    пропущено (старая цена больше): {skipped_count[city]}")
+        print(f"    обновлено: {updated_count[city]}")
+        print(f"    пропущено: {skipped_count[city]}")
 
     print(f"\nПозиций в «Справочнике» без найденной цены в «Заказах»: {len(not_found)}")
 
@@ -447,12 +536,13 @@ def run_processing(nomen_file, orders_file, result_file):
             print("  " + line)
 
     if log_duplicates:
-        print("\n--- Дубли цен ВНУТРИ файла «Заказы» (взята МАКСИМАЛЬНАЯ): ---")
+        mode_label = PRICE_MODES.get(price_mode, price_mode)
+        print(f"\n--- Дубли цен ВНУТРИ файла «Заказы» (режим «{mode_label}»): ---")
         for line in log_duplicates:
             print("  " + line)
 
     if log_downgrade:
-        print("\n--- Цены и даты НЕ ОБНОВЛЕНЫ (в справочнике уже было больше): ---")
+        print("\n--- Цены и даты НЕ ОБНОВЛЕНЫ (дата в справочнике свежее): ---")
         for line in log_downgrade:
             print("  " + line)
 
@@ -467,6 +557,7 @@ def run_processing(nomen_file, orders_file, result_file):
         "Готово!\n\n"
         f"Справочник: {os.path.basename(nomen_file)}\n"
         f"Заказы:     {os.path.basename(orders_file)}\n"
+        f"Режим:      {PRICE_MODES.get(price_mode, price_mode)}\n"
         f"  строк в заказах: {orders_rows}, "
         f"уникальных домов: {orders_houses}, "
         f"уникальных номенклатур: {orders_noms}\n\n"
@@ -485,26 +576,28 @@ def run_processing(nomen_file, orders_file, result_file):
 
 def create_settings_window():
     """
-    Создаёт и показывает окно настроек с выбором файлов и пути сохранения.
+    Создаёт и показывает окно настроек с выбором файлов, пути сохранения
+    и принципа выбора цены.
     """
     root = tk.Tk()
     root.title("Настройки скрипта")
-    root.geometry("700x250")
+    root.geometry("720x330")
     root.resizable(False, False)
 
     nomen_var = tk.StringVar()
     orders_var = tk.StringVar()
     result_var = tk.StringVar()
+    price_mode_var = tk.StringVar(value="max")
 
     result_manual = False
 
     padx = 10
-    pady = 8
+    pady = 6
 
     # --- Строка 1: Файл справочника ---
     tk.Label(root, text="Файл справочника:").grid(row=0, column=0, sticky="w", padx=padx, pady=pady)
 
-    nomen_entry = tk.Entry(root, textvariable=nomen_var, width=60)
+    nomen_entry = tk.Entry(root, textvariable=nomen_var, width=62)
     nomen_entry.grid(row=0, column=1, padx=padx, pady=pady)
 
     def select_nomen():
@@ -530,7 +623,7 @@ def create_settings_window():
     # --- Строка 2: Файл заказов ---
     tk.Label(root, text="Файл заказов:").grid(row=1, column=0, sticky="w", padx=padx, pady=pady)
 
-    orders_entry = tk.Entry(root, textvariable=orders_var, width=60)
+    orders_entry = tk.Entry(root, textvariable=orders_var, width=62)
     orders_entry.grid(row=1, column=1, padx=padx, pady=pady)
 
     def select_orders():
@@ -553,7 +646,7 @@ def create_settings_window():
     # --- Строка 3: Путь сохранения ---
     tk.Label(root, text="Путь сохранения:").grid(row=2, column=0, sticky="w", padx=padx, pady=pady)
 
-    result_entry = tk.Entry(root, textvariable=result_var, width=60)
+    result_entry = tk.Entry(root, textvariable=result_var, width=62)
     result_entry.grid(row=2, column=1, padx=padx, pady=pady)
 
     def select_result():
@@ -583,9 +676,38 @@ def create_settings_window():
         row=2, column=2, padx=padx, pady=pady
     )
 
-    # --- Строка 4: Кнопки ---
+    # --- Строка 4: Принцип выбора цены ---
+    tk.Label(root, text="Принцип выбора цены:").grid(row=3, column=0, sticky="nw", padx=padx, pady=pady)
+
+    mode_frame = tk.Frame(root)
+    mode_frame.grid(row=3, column=1, sticky="w", padx=padx, pady=pady)
+
+    tk.Radiobutton(
+        mode_frame,
+        text="Максимальная — берём наибольшую цену по позиции и городу",
+        variable=price_mode_var,
+        value="max",
+    ).pack(anchor="w")
+
+    tk.Radiobutton(
+        mode_frame,
+        text="Минимальная — берём наименьшую цену по позиции и городу",
+        variable=price_mode_var,
+        value="min",
+    ).pack(anchor="w")
+
+    tk.Radiobutton(
+        mode_frame,
+        text="Последняя (по дате) — берём цену с самой свежей датой;\n"
+             "              в справочнике обновляется только если дата свежее",
+        variable=price_mode_var,
+        value="last",
+        justify="left",
+    ).pack(anchor="w")
+
+    # --- Строка 5: Кнопки ---
     button_frame = tk.Frame(root)
-    button_frame.grid(row=3, column=0, columnspan=3, pady=20)
+    button_frame.grid(row=4, column=0, columnspan=3, pady=15)
 
     run_btn = tk.Button(button_frame, text="Запустить", width=15)
     run_btn.pack(side="left", padx=5)
@@ -615,6 +737,7 @@ def create_settings_window():
         nomen_file = nomen_var.get()
         orders_file = orders_var.get()
         result_file = result_var.get()
+        price_mode = price_mode_var.get()
 
         if not nomen_file or not orders_file or not result_file:
             messagebox.showwarning("Внимание", "Заполните все три поля!")
@@ -628,8 +751,12 @@ def create_settings_window():
             messagebox.showerror("Ошибка", f"Файл заказов не найден:\n{orders_file}")
             return
 
+        if price_mode not in PRICE_MODES:
+            messagebox.showerror("Ошибка", f"Неизвестный режим выбора цены: {price_mode}")
+            return
+
         root.withdraw()
-        success = run_processing(nomen_file, orders_file, result_file)
+        success = run_processing(nomen_file, orders_file, result_file, price_mode)
 
         if success:
             root.destroy()
