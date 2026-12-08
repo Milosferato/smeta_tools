@@ -24,9 +24,6 @@ GREEN = PatternFill(fill_type="solid", start_color="FFC6EFCE", end_color="FFC6EF
 
 
 # ------------------------- НОРМАЛИЗАЦИЯ ТЕКСТА -------------------------
-# Задача: чтобы "БП-00028820 " и "БП-00028820", "Труба ПВХ Ø80 мм" и "Труба пвх ø80 мм"
-# считались одинаковыми. Никакого "похожего" поиска — только точное совпадение
-# после чистки, чтобы не подставить чужую цену.
 
 def clean_basic(value):
     """Превращает значение ячейки в строку и убирает мусор."""
@@ -110,7 +107,6 @@ def to_date(value):
 
 # ------------------------- ПОИСК СТРОКИ ЗАГОЛОВКОВ -------------------------
 
-# какие "скелеты" заголовков считаем нужными полями
 HEADER_ALIASES = {
     "code": {"обоснование", "код", "шифр", "номенклатурныйкод"},
     "name": {"наименование", "наименованиеработматериалов", "наименованиематериала"},
@@ -123,7 +119,6 @@ def find_header(ws, need_city=None):
     Ищет строку, где есть сразу все нужные заголовки.
     Возвращает (номер_строки, {'code': колонка, 'name': колонка, 'unit': колонка,
                               'city': колонка, 'date': колонка}) или (None, None).
-    need_city — название города (для справочника) или None (для сметы).
     """
     max_row = min(ws.max_row, HEADER_SCAN_ROWS)
     max_col = min(ws.max_column, 60)
@@ -146,7 +141,6 @@ def find_header(ws, need_city=None):
         required = ["code", "name", "unit"] + (["city"] if need_city else [])
         if all(f in found for f in required):
             if need_city:
-                # дата нужна справа от столбца города (Рязань | Источник_Р | Дата_Р)
                 right_dates = [c for c in date_cols if c > found["city"]]
                 found["date"] = min(right_dates) if right_dates else None
             return row, found
@@ -156,11 +150,8 @@ def find_header(ws, need_city=None):
 # ------------------------- ЧТЕНИЕ СПРАВОЧНИКА -------------------------
 
 def load_prices(path, city):
-    """
-    Собирает цены: {(код, наименование, ед.изм.): [(цена, дата, лист, строка), ...]}
-    Просматривает все листы книги, где нашлись нужные заголовки.
-    """
-    wb = load_workbook(path, data_only=True)   # data_only: берём значения, не формулы
+    """Собирает цены из справочника."""
+    wb = load_workbook(path, data_only=True)
     prices = {}
     sheets_used = []
 
@@ -175,7 +166,7 @@ def load_prices(path, city):
             name = norm_name(ws.cell(row, cols["name"]).value)
             unit = norm_unit(ws.cell(row, cols["unit"]).value)
             if not code and not name:
-                continue                      # пустая строка
+                continue
 
             price = to_number(ws.cell(row, cols["city"]).value)
             date = to_date(ws.cell(row, cols["date"]).value) if cols.get("date") else None
@@ -188,10 +179,7 @@ def load_prices(path, city):
 
 
 def pick_price(records):
-    """
-    Выбирает цену из списка записей по одной позиции.
-    Возвращает (цена, пояснение). Пояснение непустое = позиция проблемная.
-    """
+    """Выбирает цену из списка записей по одной позиции."""
     filled = [r for r in records if r[0] is not None and r[0] > 0]
     if not filled:
         return None, "в справочнике нет цены по этому городу"
@@ -200,7 +188,6 @@ def pick_price(records):
     if len(unique_prices) == 1:
         return filled[0][0], ""
 
-    # несколько разных цен — берём самую свежую дату
     dated = [r for r in filled if r[1] is not None]
     if dated:
         newest = max(r[1] for r in dated)
@@ -221,11 +208,11 @@ def fill_estimate(smeta_path, dict_path, out_path, city, overwrite):
             "Проверьте файл и название столбца."
         )
 
-    wb = load_workbook(smeta_path)            # формулы и оформление сохраняем
+    wb = load_workbook(smeta_path)
     filled_rows = 0
     skipped_filled = 0
-    not_found_materials = []                  # материалы (литера м/п) без совпадения
-    problems = []                             # неоднозначные цены и т.п.
+    not_found_materials = []
+    problems = []
     no_match_other = 0
     sheets_used = []
 
@@ -239,10 +226,16 @@ def fill_estimate(smeta_path, dict_path, out_path, city, overwrite):
             code = norm_code(ws.cell(row, cols["code"]).value)
             name = norm_name(ws.cell(row, cols["name"]).value)
             unit = norm_unit(ws.cell(row, cols["unit"]).value)
+            
+            # Пропускаем пустые строки и повторы шапки
             if not code or not name or name == "наименование":
-                continue                      # пустые строки, разделы, повторы шапки
+                continue
 
-            # литера в столбце A: "м" — материал заказчика, "п" — материал подрядчика
+            # === ИСКЛЮЧЕНИЕ: пропускаем "Вспомогательные материалы" с кодом 00-00014529 ===
+            if code == "00-00014529" and "вспомогательные" in name:
+                continue
+            # ==============================================================================
+
             litera = clean_basic(ws.cell(row, 1).value).lower()
             is_material = litera in ("м", "п")
 
@@ -272,10 +265,10 @@ def fill_estimate(smeta_path, dict_path, out_path, city, overwrite):
                 skipped_filled += 1
                 continue
             if old is not None and abs(old - price) < 0.0001:
-                continue                      # цена уже та же — не трогаем
+                continue
 
             cell.value = round(price, 2)
-            cell.fill = GREEN                 # бледно-зелёная заливка
+            cell.fill = GREEN
             if cell.number_format in (None, "General"):
                 cell.number_format = "#,##0.00"
             filled_rows += 1
@@ -340,34 +333,28 @@ class SettingsWindow:
         frm = ttk.Frame(root)
         frm.grid(row=0, column=0, sticky="nsew")
 
-        # Файл сметы
         ttk.Label(frm, text="Файл Смета:").grid(row=0, column=0, sticky="w", **pad)
         ttk.Entry(frm, textvariable=self.smeta, width=72).grid(row=0, column=1, **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_smeta).grid(row=0, column=2, **pad)
 
-        # Файл справочника
         ttk.Label(frm, text="Файл Справочник:").grid(row=1, column=0, sticky="w", **pad)
         ttk.Entry(frm, textvariable=self.sprav, width=72).grid(row=1, column=1, **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_sprav).grid(row=1, column=2, **pad)
 
-        # Куда сохранить
         ttk.Label(frm, text="Сохранить как:").grid(row=2, column=0, sticky="w", **pad)
         ttk.Entry(frm, textvariable=self.out, width=72).grid(row=2, column=1, **pad)
         ttk.Button(frm, text="Обзор…", command=self.pick_out).grid(row=2, column=2, **pad)
 
-        # Город
         ttk.Label(frm, text="Город:").grid(row=3, column=0, sticky="w", **pad)
         ttk.Combobox(frm, textvariable=self.city, values=CITIES,
                      state="readonly", width=20).grid(row=3, column=1, sticky="w", **pad)
 
-        # Перезапись
         ttk.Checkbutton(
             frm,
             text="Обновлять цены, даже если ячейка G уже заполнена",
             variable=self.overwrite
         ).grid(row=4, column=1, sticky="w", **pad)
 
-        # Кнопки
         btns = ttk.Frame(frm)
         btns.grid(row=5, column=1, sticky="e", **pad)
         ttk.Button(btns, text="Заполнить", command=self.run).pack(side="left", padx=4)
@@ -380,7 +367,7 @@ class SettingsWindow:
         )
         if path:
             self.smeta.set(path)
-            if not self.out.get():   # сразу предлагаем имя результата
+            if not self.out.get():
                 base, ext = os.path.splitext(path)
                 self.out.set(f"{base}_цены{ext or '.xlsx'}")
 
