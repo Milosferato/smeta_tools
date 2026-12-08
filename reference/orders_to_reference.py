@@ -3,8 +3,8 @@
 Скрипт: заполнение файла «Справочник» ценами из файла «Заказы».
 
 Логика работы:
-1. Через окна выбора указываем: файл «Справочник», файл «Заказы»
-   и куда сохранить результат.
+1. Открывается окно настроек, где выбираем файл «Справочник», файл «Заказы»
+   и путь сохранения результата.
 2. Читаем файл «Заказы» (заголовки в 3-м ряду).
 3. Для каждой строки определяем город по названию дома.
 4. Собираем словарь цен: (Номенклатура (оригинал) + Ед. изм.) -> {город: цена}.
@@ -24,8 +24,61 @@ tkinter (окна выбора) входит в стандартную уста�
 отдельно его ставить не нужно.
 """
 
-import os
 import sys
+import os
+
+# ============================================================
+# 0. ПРОВЕРКА БИБЛИОТЕК
+# ============================================================
+
+def check_dependencies():
+    """
+    Проверяет, что все нужные библиотеки установлены.
+    Если нет — показывает понятное сообщение и останавливает скрипт.
+    """
+    missing = []
+    
+    try:
+        import tkinter
+    except ImportError:
+        missing.append("tkinter (обычно идёт с Python)")
+    
+    try:
+        import pandas
+    except ImportError:
+        missing.append("pandas")
+    
+    try:
+        import openpyxl
+    except ImportError:
+        missing.append("openpyxl")
+    
+    if missing:
+        error_msg = (
+            "Не установлены необходимые библиотеки:\n\n"
+            + "\n".join(f"  • {lib}" for lib in missing)
+            + "\n\nОткройте командную строку (cmd) и выполните:\n"
+            "  pip install pandas openpyxl\n\n"
+            "После установки запустите скрипт снова."
+        )
+        print(error_msg)
+        # Пытаемся показать окно с ошибкой, если tkinter доступен
+        try:
+            import tkinter as tk
+            from tkinter import messagebox
+            root = tk.Tk()
+            root.withdraw()
+            messagebox.showerror("Не хватает библиотек", error_msg)
+            root.destroy()
+        except Exception:
+            pass
+        input("\nНажмите Enter для выхода...")
+        sys.exit(1)
+
+# Запускаем проверку перед всем остальным
+check_dependencies()
+
+# Теперь импортируем всё остальное
 import tkinter as tk                    # библиотека для окон
 from tkinter import filedialog          # окна выбора файлов
 from tkinter import messagebox          # окна с сообщениями
@@ -66,85 +119,7 @@ EXCEL_TYPES = [("Файлы Excel", "*.xlsx *.xlsm"), ("Все файлы", "*.*
 
 
 # ============================================================
-# 2. ОКНА ВЫБОРА ФАЙЛОВ
-# ============================================================
-
-# Создаём невидимое главное окно tkinter.
-# Оно нужно только чтобы диалоги корректно работали,
-# само окно мы сразу прячем.
-root = tk.Tk()
-root.withdraw()
-
-# --- Окно 1. Выбираем файл «Справочник» (который будем заполнять) ---
-NOMEN_FILE = filedialog.askopenfilename(
-    title="Шаг 1 из 3. Выберите файл СПРАВОЧНИК (его будем заполнять)",
-    filetypes=EXCEL_TYPES,
-)
-
-# Если нажали «Отмена» или закрыли окно — путь будет пустым.
-# В этом случае спокойно выходим из скрипта.
-if not NOMEN_FILE:
-    print("Файл «Справочник» не выбран. Работа остановлена.")
-    sys.exit()
-
-# Папка выбранного файла — её предложим как стартовую для следующих окон,
-# чтобы не искать заново.
-start_folder = os.path.dirname(NOMEN_FILE)
-
-# --- Окно 2. Выбираем файл «Заказы» (откуда берём цены) ---
-ORDERS_FILE = filedialog.askopenfilename(
-    title="Шаг 2 из 3. Выберите файл ЗАКАЗЫ (откуда берём цены)",
-    initialdir=start_folder,        # открываем ту же папку
-    filetypes=EXCEL_TYPES,
-)
-
-if not ORDERS_FILE:
-    print("Файл «Заказы» не выбран. Работа остановлена.")
-    sys.exit()
-
-# --- Окно 3. Куда сохранить готовый файл ---
-# Заранее подставляем имя: имя справочника + «_заполненный».
-# Например: «Справочник 2026.xlsx» -> «Справочник 2026_заполненный.xlsx»
-nomen_base = os.path.basename(NOMEN_FILE)               # имя файла без папки
-nomen_name, nomen_ext = os.path.splitext(nomen_base)    # отдельно имя и расширение
-default_result_name = nomen_name + "_заполненный" + (nomen_ext or ".xlsx")
-
-RESULT_FILE = filedialog.asksaveasfilename(
-    title="Шаг 3 из 3. Куда сохранить ГОТОВЫЙ файл",
-    initialdir=start_folder,
-    initialfile=default_result_name,   # имя, которое подставится в поле
-    defaultextension=".xlsx",          # добавит .xlsx, если забыли указать
-    filetypes=EXCEL_TYPES,
-)
-
-if not RESULT_FILE:
-    print("Путь сохранения не выбран. Работа остановлена.")
-    sys.exit()
-
-# --- Защита от случайной порчи исходников ---
-# Сравниваем полные пути. Если результат совпадает с одним из исходных
-# файлов — останавливаемся, чтобы не перезаписать рабочие данные.
-result_norm = os.path.normcase(os.path.abspath(RESULT_FILE))
-nomen_norm  = os.path.normcase(os.path.abspath(NOMEN_FILE))
-orders_norm = os.path.normcase(os.path.abspath(ORDERS_FILE))
-
-if result_norm in (nomen_norm, orders_norm):
-    text = ("Вы выбрали сохранение поверх исходного файла.\n"
-            "Так делать нельзя — исходные данные будут потеряны.\n"
-            "Запустите скрипт снова и укажите другое имя файла.")
-    print(text)
-    messagebox.showerror("Опасный выбор", text)
-    sys.exit()
-
-# Показываем в консоли, что именно выбрано (для проверки).
-print("Справочник:", NOMEN_FILE)
-print("Заказы:    ", ORDERS_FILE)
-print("Результат: ", RESULT_FILE)
-print("-" * 60)
-
-
-# ============================================================
-# 3. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
+# 2. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ
 # ============================================================
 
 def to_number(value):
@@ -250,291 +225,530 @@ def detect_city(house_name):
     return "Рязань", "по умолчанию"
 
 
-# ============================================================
-# 4. ЧТЕНИЕ ФАЙЛА «ЗАКАЗЫ» И СБОР СЛОВАРЯ ЦЕН
-# ============================================================
+def run_processing(nomen_file, orders_file, result_file):
+    """
+    Основная логика обработки файлов.
+    Вызывается после того, как пользователь выбрал оба файла и путь сохранения
+    в окне настроек.
+    Возвращает True при успехе, False при ошибке.
+    """
+    # --- Защита от случайной порчи исходников ---
+    result_norm = os.path.normcase(os.path.abspath(result_file))
+    nomen_norm = os.path.normcase(os.path.abspath(nomen_file))
+    orders_norm = os.path.normcase(os.path.abspath(orders_file))
 
-# Читаем файл «Заказы» целиком в таблицу (DataFrame).
-# ВАЖНО: header=2 означает, что заголовки находятся в 3-м ряду 
-# (нумерация рядов в pandas начинается с 0).
-# Если файл занят другой программой или повреждён — покажем понятную ошибку.
-try:
-    orders = pd.read_excel(ORDERS_FILE, header=2)
-except Exception as err:
-    text = f"Не удалось прочитать файл «Заказы»:\n{err}"
-    print(text)
-    messagebox.showerror("Ошибка чтения", text)
-    sys.exit()
-
-# Проверяем, что в файле есть все нужные столбцы
-required_cols = [ORD_COL_NOM, ORD_COL_OBJECT, ORD_COL_UNIT, ORD_COL_PRICE]
-missing_cols = [c for c in required_cols if c not in orders.columns]
-if missing_cols:
-    text = f"В файле «Заказы» не найдены столбцы: {missing_cols}"
-    print(text)
-    messagebox.showerror("Нет нужных столбцов", text)
-    sys.exit()
-
-# --- Диагностика: считаем параметры файла заказов, чтобы в итоге
-# --- увидеть, тот ли файл реально был обработан. Если файл другой,
-# --- эти числа тоже будут другими.
-orders_rows = len(orders)                       # сколько строк в файле заказов
-# Сколько уникальных домов встречается в столбце «Дом» (пустые не считаем)
-orders_houses = (
-    orders[ORD_COL_OBJECT]
-    .dropna()
-    .astype(str)
-    .str.strip()
-    .replace("", pd.NA)
-    .dropna()
-    .nunique()
-)
-# Сколько уникальных наименований номенклатуры в заказах
-orders_noms = (
-    orders[ORD_COL_NOM]
-    .dropna()
-    .astype(str)
-    .str.strip()
-    .replace("", pd.NA)
-    .dropna()
-    .nunique()
-)
-
-# Выводим диагностику в консоль сразу после чтения
-print(f"Файл заказов: {os.path.basename(ORDERS_FILE)}")
-print(f"  строк: {orders_rows}, уникальных домов: {orders_houses}, "
-      f"уникальных номенклатур: {orders_noms}")
-print("-" * 60)
-
-# Словарь цен.
-# Ключ: (наименование, единица измерения)
-# Значение: словарь {город: цена}
-price_book = {}
-
-# Списки для лога (чтобы потом проверить спорные случаи)
-log_default_city = []   # дома, где город определили как «Рязань» по умолчанию
-log_duplicates   = []   # случаи, когда по одной позиции нашлось несколько цен
-
-# Проходим по каждой строке файла «Заказы»
-for _, row in orders.iterrows():
-    raw_name    = row[ORD_COL_NOM]
-    house_name  = row[ORD_COL_OBJECT]
-    raw_unit    = row[ORD_COL_UNIT]
-    raw_price   = row[ORD_COL_PRICE]
-
-    # Пропускаем строки, где нет наименования
-    if pd.isna(raw_name):
-        continue
-
-    # Превращаем цену в число. Если не получилось — пропускаем строку.
-    price = to_number(raw_price)
-    if price is None:
-        continue
-
-    # Приводим наименование и единицу измерения к виду для сравнения
-    name     = normalize_name(raw_name)
-    unit_key = normalize_unit(raw_unit)
-
-    # Определяем город и способ определения
-    city, method = detect_city(house_name)
-
-    # Если город определили «по умолчанию» — записываем в лог для проверки
-    if method == "по умолчанию":
-        log_default_city.append(f"{house_name} -> {city}")
-
-    # Ключ для словаря
-    key = (name, unit_key)
-
-    # Создаём запись, если её ещё нет
-    if key not in price_book:
-        price_book[key] = {}
-
-    # Если для этого города цена уже есть — выбираем МАКСИМАЛЬНУЮ.
-    # Максимальная цена не даст занизить бюджет объекта.
-    if city in price_book[key]:
-        old_price = price_book[key][city]
-        if price > old_price:
-            log_duplicates.append(
-                f"{name} | {city}: было {old_price}, стало {price} (взяли большую)"
-            )
-            price_book[key][city] = price
-        else:
-            log_duplicates.append(
-                f"{name} | {city}: дубль цены {price}, оставили {old_price}"
-            )
-    else:
-        # Первый раз встречаем эту пару (позиция + город)
-        price_book[key][city] = price
-
-
-# ============================================================
-# 5. ЗАПОЛНЕНИЕ ФАЙЛА «СПРАВОЧНИК»
-# ============================================================
-
-# Открываем рабочую книгу Excel через openpyxl,
-# чтобы точечно записывать значения в нужные ячейки
-# и сохранить оформление файла.
-try:
-    wb = load_workbook(NOMEN_FILE)
-except Exception as err:
-    text = f"Не удалось открыть файл «Справочник»:\n{err}"
-    print(text)
-    messagebox.showerror("Ошибка чтения", text)
-    sys.exit()
-
-ws = wb.active   # берём активный лист
-
-# --- Шаг 5.1. Ищем номера столбцов по заголовкам ---
-# Собираем словарь: название столбца -> его номер (начиная с 1)
-header = {}
-for col_idx, cell in enumerate(ws[HEADER_ROW], start=1):
-    if cell.value is not None:
-        title = str(cell.value).strip()
-        # Если название повторяется (например, «Источник», «Дата»),
-        # словарь сохранит последний номер. Нам нужны только уникальные
-        # столбцы: Наименование, Ед. изм. и столбцы городов.
-        header[title] = col_idx
-
-# Проверяем, что нашлись обязательные столбцы
-for needed in [NOM_COL_NAME, NOM_COL_UNIT] + list(CITY_COLUMNS.values()):
-    if needed not in header:
-        text = f"В файле «Справочник» не найден столбец «{needed}»"
+    if result_norm in (nomen_norm, orders_norm):
+        text = ("Выбранный путь сохранения совпадает с исходным файлом.\n"
+                "Так делать нельзя — исходные данные будут потеряны.\n"
+                "Выберите другое имя или папку для сохранения.")
         print(text)
-        messagebox.showerror("Нет нужного столбца", text)
-        sys.exit()
+        messagebox.showerror("Опасный выбор", text)
+        return False
 
-col_name = header[NOM_COL_NAME]   # номер столбца с наименованием
-col_unit = header[NOM_COL_UNIT]   # номер столбца с единицей измерения
+    # Показываем в консоли, что именно выбрано (для проверки).
+    print("Справочник:", nomen_file)
+    print("Заказы:    ", orders_file)
+    print("Результат: ", result_file)
+    print("-" * 60)
 
-# Номера столбцов для каждого города
-city_col_idx = {city: header[title] for city, title in CITY_COLUMNS.items()}
+    # ============================================================
+    # 3. ЧТЕНИЕ ФАЙЛА «ЗАКАЗЫ» И СБОР СЛОВАРЯ ЦЕН
+    # ============================================================
 
-# --- Шаг 5.2. Проходим по строкам «Справочника» и заполняем цены ---
-# Счётчики: сколько ячеек заполнено с нуля, обновлено (цена выросла)
-# и пропущено (старая цена больше новой — не трогаем).
-filled_count  = {city: 0 for city in CITY_COLUMNS}
-updated_count = {city: 0 for city in CITY_COLUMNS}
-skipped_count = {city: 0 for city in CITY_COLUMNS}
+    # Читаем файл «Заказы» целиком в таблицу (DataFrame).
+    # ВАЖНО: header=2 означает, что заголовки находятся в 3-м ряду 
+    # (нумерация рядов в pandas начинается с 0).
+    # Если файл занят другой программой или повреждён — покажем понятную ошибку.
+    try:
+        orders = pd.read_excel(orders_file, header=2)
+    except Exception as err:
+        text = f"Не удалось прочитать файл «Заказы»:\n{err}"
+        print(text)
+        messagebox.showerror("Ошибка чтения", text)
+        return False
 
-not_found = []   # позиции, для которых нет цены в «Заказах»
-log_downgrade = []  # лог: где новая цена оказалась меньше старой
+    # Проверяем, что в файле есть все нужные столбцы
+    required_cols = [ORD_COL_NOM, ORD_COL_OBJECT, ORD_COL_UNIT, ORD_COL_PRICE]
+    missing_cols = [c for c in required_cols if c not in orders.columns]
+    if missing_cols:
+        text = f"В файле «Заказы» не найдены столбцы: {missing_cols}"
+        print(text)
+        messagebox.showerror("Нет нужных столбцов", text)
+        return False
 
-# Идём по строкам, начиная со следующей после заголовка
-for row_idx in range(HEADER_ROW + 1, ws.max_row + 1):
-    name_cell = ws.cell(row=row_idx, column=col_name).value
-    unit_cell = ws.cell(row=row_idx, column=col_unit).value
-
-    # Пропускаем пустые строки
-    if name_cell is None:
-        continue
-
-    # Приводим к тому же виду, что и в словаре цен
-    name     = normalize_name(name_cell)
-    unit_key = normalize_unit(unit_cell)
-
-    key = (name, unit_key)
-
-    # Если такая позиция есть в словаре цен — обрабатываем столбцы городов
-    if key in price_book:
-        for city, col_idx in city_col_idx.items():
-            if city in price_book[key]:
-                new_price = price_book[key][city]
-                cell = ws.cell(row=row_idx, column=col_idx)
-                old_value = cell.value
-
-                # Превращаем старое значение в число.
-                # Если там пусто или что-то нечисловое — old_price будет None.
-                old_price = to_number(old_value)
-
-                if old_price is None:
-                    # Ячейка пустая или содержит не число — просто записываем.
-                    cell.value = new_price
-                    cell.number_format = "#,##0.00"
-                    filled_count[city] += 1
-                elif new_price > old_price:
-                    # Новая цена БОЛЬШЕ старой — обновляем.
-                    cell.value = new_price
-                    cell.number_format = "#,##0.00"
-                    updated_count[city] += 1
-                else:
-                    # Новая цена МЕНЬШЕ или равна старой — НЕ трогаем.
-                    # Это и есть главное правило: цены не могут уменьшаться.
-                    skipped_count[city] += 1
-                    # Если строго меньше — записываем в лог для проверки.
-                    if new_price < old_price:
-                        log_downgrade.append(
-                            f"{name} | {city}: в справочнике {old_price}, "
-                            f"в заказах {new_price} — оставили старую"
-                        )
-    else:
-        # Позиция не найдена в «Заказах» — запоминаем для статистики
-        not_found.append(name)
-
-
-# ============================================================
-# 6. СОХРАНЕНИЕ РЕЗУЛЬТАТА И ВЫВОД СТАТИСТИКИ
-# ============================================================
-
-try:
-    wb.save(RESULT_FILE)
-except PermissionError:
-    text = ("Не удалось сохранить файл.\n"
-            "Скорее всего, он открыт в Excel. Закройте его и запустите скрипт снова.")
-    print(text)
-    messagebox.showerror("Файл занят", text)
-    sys.exit()
-
-# --- Выводим итог в консоль ---
-print("=" * 60)
-print("ГОТОВО. Результат сохранён в:")
-print(RESULT_FILE)
-print("=" * 60)
-
-print("\nСтатистика по городам:")
-for city in CITY_COLUMNS:
-    print(f"  {city}:")
-    print(f"    заполнено с нуля: {filled_count[city]}")
-    print(f"    обновлено (цена выросла): {updated_count[city]}")
-    print(f"    пропущено (старая цена больше): {skipped_count[city]}")
-
-print(f"\nПозиций в «Справочнике» без найденной цены в «Заказах»: {len(not_found)}")
-
-# Логи для ручной проверки
-if log_default_city:
-    print("\n--- ВНИМАНИЕ: город определён ПО УМОЛЧАНИЮ (Рязань). Проверьте: ---")
-    for line in log_default_city:
-        print("  " + line)
-
-if log_duplicates:
-    print("\n--- Дубли цен ВНУТРИ файла «Заказы» (взята МАКСИМАЛЬНАЯ): ---")
-    for line in log_duplicates:
-        print("  " + line)
-
-if log_downgrade:
-    print("\n--- Цены НЕ ОБНОВЛЕНЫ, потому что в справочнике уже было больше: ---")
-    for line in log_downgrade:
-        print("  " + line)
-
-# --- Короткое окно с итогом. Теперь в нём видно, КАКИЕ ФАЙЛЫ реально
-# --- были обработаны. Если вы дали другой файл заказов — имя и цифры
-# --- в этом блоке изменятся. Это и есть главный способ проверить,
-# --- что скрипт прочитал именно тот файл, который вы хотели.
-summary_parts = []
-for city in CITY_COLUMNS:
-    summary_parts.append(
-        f"{city}: +{filled_count[city]} новых, "
-        f"↑{updated_count[city]} обновлено, "
-        f"—{skipped_count[city]} пропущено"
+    # --- Диагностика: считаем параметры файла заказов, чтобы в итоге
+    # --- увидеть, тот ли файл реально был обработан. Если файл другой,
+    # --- эти числа тоже будут другими.
+    orders_rows = len(orders)                       # сколько строк в файле заказов
+    # Сколько уникальных домов встречается в столбце «Дом» (пустые не считаем)
+    orders_houses = (
+        orders[ORD_COL_OBJECT]
+        .dropna()
+        .astype(str)
+        .str.strip()
+        .replace("", pd.NA)
+        .dropna()
+        .nunique()
     )
-summary = (
-    "Готово!\n\n"
-    f"Справочник: {os.path.basename(NOMEN_FILE)}\n"
-    f"Заказы:     {os.path.basename(ORDERS_FILE)}\n"
-    f"  строк в заказах: {orders_rows}, "
-    f"уникальных домов: {orders_houses}, "
-    f"уникальных номенклатур: {orders_noms}\n\n"
-    + "\n".join(summary_parts)
-    + f"\n\nБез цены осталось позиций: {len(not_found)}"
-    + f"\n\nФайл сохранён:\n{RESULT_FILE}"
-)
-messagebox.showinfo("Заполнение завершено", summary)
+    # Сколько уникальных наименований номенклатуры в заказах
+    orders_noms = (
+        orders[ORD_COL_NOM]
+        .dropna()
+        .astype(str)
+        .str.strip()
+        .replace("", pd.NA)
+        .dropna()
+        .nunique()
+    )
+
+    # Выводим диагностику в консоль сразу после чтения
+    print(f"Файл заказов: {os.path.basename(orders_file)}")
+    print(f"  строк: {orders_rows}, уникальных домов: {orders_houses}, "
+          f"уникальных номенклатур: {orders_noms}")
+    print("-" * 60)
+
+    # Словарь цен.
+    # Ключ: (наименование, единица измерения)
+    # Значение: словарь {город: цена}
+    price_book = {}
+
+    # Списки для лога (чтобы потом проверить спорные случаи)
+    log_default_city = []   # дома, где город определили как «Рязань» по умолчанию
+    log_duplicates   = []   # случаи, когда по одной позиции нашлось несколько цен
+
+    # Проходим по каждой строке файла «Заказы»
+    for _, row in orders.iterrows():
+        raw_name    = row[ORD_COL_NOM]
+        house_name  = row[ORD_COL_OBJECT]
+        raw_unit    = row[ORD_COL_UNIT]
+        raw_price   = row[ORD_COL_PRICE]
+
+        # Пропускаем строки, где нет наименования
+        if pd.isna(raw_name):
+            continue
+
+        # Превращаем цену в число. Если не получилось — пропускаем строку.
+        price = to_number(raw_price)
+        if price is None:
+            continue
+
+        # Приводим наименование и единицу измерения к виду для сравнения
+        name     = normalize_name(raw_name)
+        unit_key = normalize_unit(raw_unit)
+
+        # Определяем город и способ определения
+        city, method = detect_city(house_name)
+
+        # Если город определили «по умолчанию» — записываем в лог для проверки
+        if method == "по умолчанию":
+            log_default_city.append(f"{house_name} -> {city}")
+
+        # Ключ для словаря
+        key = (name, unit_key)
+
+        # Создаём запись, если её ещё нет
+        if key not in price_book:
+            price_book[key] = {}
+
+        # Если для этого города цена уже есть — выбираем МАКСИМАЛЬНУЮ.
+        # Максимальная цена не даст занизить бюджет объекта.
+        if city in price_book[key]:
+            old_price = price_book[key][city]
+            if price > old_price:
+                log_duplicates.append(
+                    f"{name} | {city}: было {old_price}, стало {price} (взяли большую)"
+                )
+                price_book[key][city] = price
+            else:
+                log_duplicates.append(
+                    f"{name} | {city}: дубль цены {price}, оставили {old_price}"
+                )
+        else:
+            # Первый раз встречаем эту пару (позиция + город)
+            price_book[key][city] = price
+
+
+    # ============================================================
+    # 4. ЗАПОЛНЕНИЕ ФАЙЛА «СПРАВОЧНИК»
+    # ============================================================
+
+    # Открываем рабочую книгу Excel через openpyxl,
+    # чтобы точечно записывать значения в нужные ячейки
+    # и сохранить оформление файла.
+    try:
+        wb = load_workbook(nomen_file)
+    except Exception as err:
+        text = f"Не удалось открыть файл «Справочник»:\n{err}"
+        print(text)
+        messagebox.showerror("Ошибка чтения", text)
+        return False
+
+    ws = wb.active   # берём активный лист
+
+    # --- Шаг 4.1. Ищем номера столбцов по заголовкам ---
+    # Собираем словарь: название столбца -> его номер (начиная с 1)
+    header = {}
+    for col_idx, cell in enumerate(ws[HEADER_ROW], start=1):
+        if cell.value is not None:
+            title = str(cell.value).strip()
+            # Если название повторяется (например, «Источник», «Дата»),
+            # словарь сохранит последний номер. Нам нужны только уникальные
+            # столбцы: Наименование, Ед. изм. и столбцы городов.
+            header[title] = col_idx
+
+    # Проверяем, что нашлись обязательные столбцы
+    for needed in [NOM_COL_NAME, NOM_COL_UNIT] + list(CITY_COLUMNS.values()):
+        if needed not in header:
+            text = f"В файле «Справочник» не найден столбец «{needed}»"
+            print(text)
+            messagebox.showerror("Нет нужного столбца", text)
+            return False
+
+    col_name = header[NOM_COL_NAME]   # номер столбца с наименованием
+    col_unit = header[NOM_COL_UNIT]   # номер столбца с единицей измерения
+
+    # Номера столбцов для каждого города
+    city_col_idx = {city: header[title] for city, title in CITY_COLUMNS.items()}
+
+    # --- Шаг 4.2. Проходим по строкам «Справочника» и заполняем цены ---
+    # Счётчики: сколько ячеек заполнено с нуля, обновлено (цена выросла)
+    # и пропущено (старая цена больше новой — не трогаем).
+    filled_count  = {city: 0 for city in CITY_COLUMNS}
+    updated_count = {city: 0 for city in CITY_COLUMNS}
+    skipped_count = {city: 0 for city in CITY_COLUMNS}
+
+    not_found = []   # позиции, для которых нет цены в «Заказах»
+    log_downgrade = []  # лог: где новая цена оказалась меньше старой
+
+    # Идём по строкам, начиная со следующей после заголовка
+    for row_idx in range(HEADER_ROW + 1, ws.max_row + 1):
+        name_cell = ws.cell(row=row_idx, column=col_name).value
+        unit_cell = ws.cell(row=row_idx, column=col_unit).value
+
+        # Пропускаем пустые строки
+        if name_cell is None:
+            continue
+
+        # Приводим к тому же виду, что и в словаре цен
+        name     = normalize_name(name_cell)
+        unit_key = normalize_unit(unit_cell)
+
+        key = (name, unit_key)
+
+        # Если такая позиция есть в словаре цен — обрабатываем столбцы городов
+        if key in price_book:
+            for city, col_idx in city_col_idx.items():
+                if city in price_book[key]:
+                    new_price = price_book[key][city]
+                    cell = ws.cell(row=row_idx, column=col_idx)
+                    old_value = cell.value
+
+                    # Превращаем старое значение в число.
+                    # Если там пусто или что-то нечисловое — old_price будет None.
+                    old_price = to_number(old_value)
+
+                    if old_price is None:
+                        # Ячейка пустая или содержит не число — просто записываем.
+                        cell.value = new_price
+                        cell.number_format = "#,##0.00"
+                        filled_count[city] += 1
+                    elif new_price > old_price:
+                        # Новая цена БОЛЬШЕ старой — обновляем.
+                        cell.value = new_price
+                        cell.number_format = "#,##0.00"
+                        updated_count[city] += 1
+                    else:
+                        # Новая цена МЕНЬШЕ или равна старой — НЕ трогаем.
+                        # Это и есть главное правило: цены не могут уменьшаться.
+                        skipped_count[city] += 1
+                        # Если строго меньше — записываем в лог для проверки.
+                        if new_price < old_price:
+                            log_downgrade.append(
+                                f"{name} | {city}: в справочнике {old_price}, "
+                                f"в заказах {new_price} — оставили старую"
+                            )
+        else:
+            # Позиция не найдена в «Заказах» — запоминаем для статистики
+            not_found.append(name)
+
+
+    # ============================================================
+    # 5. СОХРАНЕНИЕ РЕЗУЛЬТАТА И ВЫВОД СТАТИСТИКИ
+    # ============================================================
+
+    try:
+        wb.save(result_file)
+    except PermissionError:
+        text = ("Не удалось сохранить файл.\n"
+                "Скорее всего, он открыт в Excel. Закройте его и запустите скрипт снова.")
+        print(text)
+        messagebox.showerror("Файл занят", text)
+        return False
+
+    # --- Выводим итог в консоль ---
+    print("=" * 60)
+    print("ГОТОВО. Результат сохранён в:")
+    print(result_file)
+    print("=" * 60)
+
+    print("\nСтатистика по городам:")
+    for city in CITY_COLUMNS:
+        print(f"  {city}:")
+        print(f"    заполнено с нуля: {filled_count[city]}")
+        print(f"    обновлено (цена выросла): {updated_count[city]}")
+        print(f"    пропущено (старая цена больше): {skipped_count[city]}")
+
+    print(f"\nПозиций в «Справочнике» без найденной цены в «Заказах»: {len(not_found)}")
+
+    # Логи для ручной проверки
+    if log_default_city:
+        print("\n--- ВНИМАНИЕ: город определён ПО УМОЛЧАНИЮ (Рязань). Проверьте: ---")
+        for line in log_default_city:
+            print("  " + line)
+
+    if log_duplicates:
+        print("\n--- Дубли цен ВНУТРИ файла «Заказы» (взята МАКСИМАЛЬНАЯ): ---")
+        for line in log_duplicates:
+            print("  " + line)
+
+    if log_downgrade:
+        print("\n--- Цены НЕ ОБНОВЛЕНЫ, потому что в справочнике уже было больше: ---")
+        for line in log_downgrade:
+            print("  " + line)
+
+    # --- Короткое окно с итогом. Теперь в нём видно, КАКИЕ ФАЙЛЫ реально
+    # --- были обработаны. Если вы дали другой файл заказов — имя и цифры
+    # --- в этом блоке изменятся. Это и есть главный способ проверить,
+    # --- что скрипт прочитал именно тот файл, который вы хотели.
+    summary_parts = []
+    for city in CITY_COLUMNS:
+        summary_parts.append(
+            f"{city}: +{filled_count[city]} новых, "
+            f"↑{updated_count[city]} обновлено, "
+            f"—{skipped_count[city]} пропущено"
+        )
+    summary = (
+        "Готово!\n\n"
+        f"Справочник: {os.path.basename(nomen_file)}\n"
+        f"Заказы:     {os.path.basename(orders_file)}\n"
+        f"  строк в заказах: {orders_rows}, "
+        f"уникальных домов: {orders_houses}, "
+        f"уникальных номенклатур: {orders_noms}\n\n"
+        + "\n".join(summary_parts)
+        + f"\n\nБез цены осталось позиций: {len(not_found)}"
+        + f"\n\nФайл сохранён:\n{result_file}"
+    )
+    messagebox.showinfo("Заполнение завершено", summary)
+    
+    return True
+
+
+# ============================================================
+# 6. ОКНО НАСТРОЕК
+# ============================================================
+
+def create_settings_window():
+    """
+    Создаёт и показывает окно настроек с выбором файлов и пути сохранения.
+    """
+    # Создаём главное окно
+    root = tk.Tk()
+    root.title("Настройки скрипта")
+    root.geometry("700x250")
+    root.resizable(False, False)
+    
+    # Переменные для хранения путей к файлам
+    nomen_var = tk.StringVar()
+    orders_var = tk.StringVar()
+    result_var = tk.StringVar()
+    
+    # Флаг: менял ли пользователь путь сохранения вручную.
+    # Если нет — при изменении справочника путь обновится автоматически.
+    result_manual = False
+    
+    # Отступы для элементов
+    padx = 10
+    pady = 8
+    
+    # --- Строка 1: Выбор файла справочника ---
+    tk.Label(root, text="Файл справочника:").grid(row=0, column=0, sticky="w", padx=padx, pady=pady)
+    
+    nomen_entry = tk.Entry(root, textvariable=nomen_var, width=60)
+    nomen_entry.grid(row=0, column=1, padx=padx, pady=pady)
+    
+    def select_nomen():
+        """Открывает диалог выбора файла справочника."""
+        filepath = filedialog.askopenfilename(
+            title="Выберите файл СПРАВОЧНИК",
+            filetypes=EXCEL_TYPES,
+        )
+        if filepath:
+            nomen_var.set(filepath)
+            # Если пользователь не менял путь сохранения вручную —
+            # обновляем его автоматически
+            if not result_manual:
+                nomen_base = os.path.basename(filepath)
+                nomen_name, nomen_ext = os.path.splitext(nomen_base)
+                default_result = os.path.join(
+                    os.path.dirname(filepath),
+                    nomen_name + "_заполненный" + (nomen_ext or ".xlsx")
+                )
+                result_var.set(default_result)
+    
+    tk.Button(root, text="Обзор...", command=select_nomen, width=10).grid(
+        row=0, column=2, padx=padx, pady=pady
+    )
+    
+    # --- Строка 2: Выбор файла заказов ---
+    tk.Label(root, text="Файл заказов:").grid(row=1, column=0, sticky="w", padx=padx, pady=pady)
+    
+    orders_entry = tk.Entry(root, textvariable=orders_var, width=60)
+    orders_entry.grid(row=1, column=1, padx=padx, pady=pady)
+    
+    def select_orders():
+        """Открывает диалог выбора файла заказов."""
+        # Если справочник уже выбран, открываем диалог в его папке
+        initial_dir = ""
+        if nomen_var.get():
+            initial_dir = os.path.dirname(nomen_var.get())
+        
+        filepath = filedialog.askopenfilename(
+            title="Выберите файл ЗАКАЗЫ",
+            initialdir=initial_dir if initial_dir else None,
+            filetypes=EXCEL_TYPES,
+        )
+        if filepath:
+            orders_var.set(filepath)
+    
+    tk.Button(root, text="Обзор...", command=select_orders, width=10).grid(
+        row=1, column=2, padx=padx, pady=pady
+    )
+    
+    # --- Строка 3: Путь сохранения ---
+    tk.Label(root, text="Путь сохранения:").grid(row=2, column=0, sticky="w", padx=padx, pady=pady)
+    
+    result_entry = tk.Entry(root, textvariable=result_var, width=60)
+    result_entry.grid(row=2, column=1, padx=padx, pady=pady)
+    
+    def select_result():
+        """Открывает диалог выбора пути сохранения."""
+        # Если справочник уже выбран, открываем диалог в его папке
+        initial_dir = ""
+        if nomen_var.get():
+            initial_dir = os.path.dirname(nomen_var.get())
+        
+        # Подставляем имя файла по умолчанию
+        initial_file = ""
+        if nomen_var.get():
+            nomen_base = os.path.basename(nomen_var.get())
+            nomen_name, nomen_ext = os.path.splitext(nomen_base)
+            initial_file = nomen_name + "_заполненный" + (nomen_ext or ".xlsx")
+        
+        filepath = filedialog.asksaveasfilename(
+            title="Куда сохранить ГОТОВЫЙ файл",
+            initialdir=initial_dir if initial_dir else None,
+            initialfile=initial_file if initial_file else None,
+            defaultextension=".xlsx",
+            filetypes=EXCEL_TYPES,
+        )
+        if filepath:
+            result_var.set(filepath)
+            # Пользователь выбрал путь вручную — помечаем флаг
+            result_manual = True
+    
+    tk.Button(root, text="Обзор...", command=select_result, width=10).grid(
+        row=2, column=2, padx=padx, pady=pady
+    )
+    
+    # --- Строка 4: Кнопки управления ---
+    button_frame = tk.Frame(root)
+    button_frame.grid(row=3, column=0, columnspan=3, pady=20)
+    
+    # Кнопка "Запустить" — изначально неактивна
+    run_btn = tk.Button(button_frame, text="Запустить", width=15)
+    run_btn.pack(side="left", padx=5)
+    
+    # Кнопка "Отмена"
+    tk.Button(button_frame, text="Отмена", width=15, command=root.destroy).pack(
+        side="left", padx=5
+    )
+    
+    def check_and_enable():
+        """Проверяет, выбраны ли все три поля, и активирует кнопку запуска."""
+        if nomen_var.get() and orders_var.get() and result_var.get():
+            run_btn.config(state="normal")
+        else:
+            run_btn.config(state="disabled")
+    
+    # Отслеживаем изменения в полях ввода
+    nomen_var.trace_add("write", lambda *args: check_and_enable())
+    orders_var.trace_add("write", lambda *args: check_and_enable())
+    result_var.trace_add("write", lambda *args: (check_and_enable(), set_result_manual()))
+    
+    def set_result_manual():
+        """Если пользователь вручную изменил путь сохранения — помечаем это."""
+        nonlocal result_manual
+        result_manual = True
+    
+    # Изначально кнопка неактивна
+    run_btn.config(state="disabled")
+    
+    def on_run():
+        """Обработчик кнопки запуска."""
+        nomen_file = nomen_var.get()
+        orders_file = orders_var.get()
+        result_file = result_var.get()
+        
+        if not nomen_file or not orders_file or not result_file:
+            messagebox.showwarning("Внимание", "Заполните все три поля!")
+            return
+        
+        # Проверяем, что файлы существуют
+        if not os.path.isfile(nomen_file):
+            messagebox.showerror("Ошибка", f"Файл справочника не найден:\n{nomen_file}")
+            return
+        
+        if not os.path.isfile(orders_file):
+            messagebox.showerror("Ошибка", f"Файл заказов не найден:\n{orders_file}")
+            return
+        
+        # Скрываем окно настроек
+        root.withdraw()
+        
+        # Запускаем обработку
+        success = run_processing(nomen_file, orders_file, result_file)
+        
+        # Если обработка завершилась успешно, закрываем окно настроек
+        if success:
+            root.destroy()
+        else:
+            # Если была ошибка, показываем окно снова
+            root.deiconify()
+    
+    run_btn.config(command=on_run)
+    
+    # Запускаем главный цикл окна
+    root.mainloop()
+
+
+# ============================================================
+# 7. ТОЧКА ВХОДА
+# ============================================================
+
+if __name__ == "__main__":
+    try:
+        create_settings_window()
+    except Exception as err:
+        # Если произошла непредвиденная ошибка — показываем её и не закрываемся
+        error_text = f"Непредвиденная ошибка:\n\n{err}"
+        print(error_text)
+        try:
+            # Пытаемся показать окно с ошибкой
+            err_root = tk.Tk()
+            err_root.withdraw()
+            messagebox.showerror("Ошибка", error_text)
+            err_root.destroy()
+        except Exception:
+            pass
+        input("\nНажмите Enter для выхода...")
+        sys.exit(1)
